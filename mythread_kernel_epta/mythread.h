@@ -16,6 +16,9 @@ typedef struct mythread {
 
 typedef mythread *mythread_t;
 
+/* Только из главного потока процесса. При вызове из другого потока:
+ * -1, объект не изменяется, errno не устанавливается (отдельного TLS нет).
+ * Для ошибок в главном потоке действует обычное соглашение -1/errno. */
 int mythread_create(mythread_t thread, void *(*start_routine)(void *), void *arg);
 #define MYTHREAD_CANCELED ((void *)-1)
 /* retval может быть NULL, если нужен только факт завершения. */

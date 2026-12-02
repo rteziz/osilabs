@@ -10,6 +10,20 @@ static void *increment(void *arg){
     return arg;
 }
 
+struct nested_attempt {
+    mythread child;
+    int value;
+    int status;
+    int invalid_status;
+};
+
+static void *try_nested_create(void *arg){
+    struct nested_attempt *attempt = arg;
+    attempt->status = mythread_create(&attempt->child, increment, &attempt->value);
+    attempt->invalid_status = mythread_create(NULL, NULL, NULL);
+    return NULL;
+}
+
 static void *cancel_loop(void *arg){
     for (;;)
         mythread_testcancel(arg);
@@ -40,6 +54,21 @@ int main(){
     assert(mythread_join(&thread, &result) == -1 && errno == EINVAL);
     assert(result == &number);
     assert(mythread_cancel(&thread) == -1 && errno == ESRCH);
+
+    /* Рабочий поток не может создать дочерний; объект ребёнка остаётся пустым.
+     * Никаких assert/libc в рабочей функции: проверяем результат после join. */
+    struct nested_attempt attempt = {0};
+    assert(mythread_create(&thread, try_nested_create, &attempt) == 0);
+    errno = EDOM;
+    assert(mythread_join(&thread, NULL) == 0);
+    assert(errno == EDOM);
+    assert(attempt.status == -1 && attempt.invalid_status == -1);
+    assert(attempt.child.stack == NULL && attempt.child.tid == 0);
+    assert(attempt.child.start_routine == NULL && attempt.value == 0);
+    /* Тот же объект можно создать из main после отказа в рабочем потоке. */
+    assert(mythread_create(&attempt.child, increment, &attempt.value) == 0);
+    assert(mythread_join(&attempt.child, NULL) == 0);
+    assert(attempt.value == 1);
 
     for (int i = 0; i < 100; ++i) {
         assert(mythread_create(&thread, increment, &number) == 0);

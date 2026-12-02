@@ -11,13 +11,14 @@
 #include <unistd.h>
 
 #define STACK_SIZE (1024 * 1024)
+#define REAPER_STACK_SIZE (64 * 1024)
 #define THREAD_FLAGS (CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD)
 
-static _Alignas(16) char reaper_stack[64 * 1024]; //адрес начала кратен (16)
 static int reaper_started;
 static int list_lock;
 static mythread_t detached_list;
-
+//Если acquire прочитал опубликованный флаг, то после этого может пользоваться подготовленными данными.
+//Все записи до публикации флага должны быть доступны тому, кто правильно примет этот флаг. release
 static void lock_list(void){
     while (__atomic_exchange_n(&list_lock, 1, __ATOMIC_ACQUIRE));
 }
@@ -56,6 +57,9 @@ static int run_thread(void *arg){
 }
 
 int mythread_create(mythread_t thread, void *(*start_routine)(void *), void *arg){
+    if (raw_syscall4(SYS_gettid, 0, 0, 0, 0) != getpid())
+        return -1;
+
     if (!thread || !start_routine) {
         errno = EINVAL;
         return -1;
@@ -82,7 +86,7 @@ int mythread_create(mythread_t thread, void *(*start_routine)(void *), void *arg
     thread->released = 0;
     thread->next = NULL;
 
-    int flags = THREAD_FLAGS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+    int flags = THREAD_FLAGS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID; //parent - до возврата в clone child - до передачи управления польз. коду
     if (clone(run_thread, (char *)stack + STACK_SIZE, flags, thread,
               &thread->tid, NULL, &thread->tid) == -1) {
         int error = errno;
@@ -121,14 +125,25 @@ int mythread_detach(mythread_t thread){
         errno = EINVAL;
         return -1;
     }
+    lock_list();
     if (!reaper_started) {
-        if (clone(reap_threads, reaper_stack + sizeof(reaper_stack),
-                  THREAD_FLAGS, NULL) == -1)
+        char *stack = mmap(NULL, REAPER_STACK_SIZE, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+        if (stack == MAP_FAILED) {
+            unlock_list();
             return -1;
+        }
+        if (clone(reap_threads, stack + REAPER_STACK_SIZE, THREAD_FLAGS, NULL) == -1) {
+            int error = errno;
+            munmap(stack, REAPER_STACK_SIZE);
+            unlock_list();
+            errno = error;
+            return -1;
+        }
         reaper_started = 1;
     }
     thread->detached = 1;
-    lock_list();
+
     thread->next = detached_list;
     detached_list = thread;
     unlock_list();
@@ -140,17 +155,17 @@ int mythread_cancel(mythread_t thread){
         errno = EINVAL;
         return -1;
     }
-    if (__atomic_load_n(&thread->released, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&thread->tid, __ATOMIC_ACQUIRE) == 0) {
+    if (__atomic_load_n(&thread->released, __ATOMIC_RELAXED) ||
+        __atomic_load_n(&thread->tid, __ATOMIC_RELAXED) == 0) {
         errno = ESRCH;
         return -1;
     }
-    __atomic_store_n(&thread->cancel_requested, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread->cancel_requested, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
 void mythread_testcancel(mythread_t self){
-    if (__atomic_load_n(&self->cancel_requested, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&self->cancel_requested, __ATOMIC_RELAXED)) {
         self->canceled = 1;
         raw_syscall4(SYS_exit, 0, 0, 0, 0);
         __builtin_unreachable();

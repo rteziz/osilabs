@@ -28,9 +28,14 @@ compile_commands.json
 *.dylib
 *.exe
 *.dSYM/
+*.log
+*.tsv
+*.sh
 demo
 a.out
 1_6_mythread
 1_7_umythread
 test_mythread
 test_uthread
+proxy/proxy
+locks-demo
