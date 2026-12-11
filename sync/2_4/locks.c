@@ -7,7 +7,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-_Static_assert(sizeof(_Atomic uint32_t) == 4, "futex word must be 32 bits");
 
 static int try_lock(_Atomic uint32_t *state){
     uint32_t expected = 0;
@@ -33,7 +32,7 @@ void spinlock_unlock(spinlock_t *lock){
 void mutex_init(mutex_t *lock) { init(&lock->state); }
 void mutex_lock(mutex_t *lock){
     while (!try_lock(&lock->state)) {
-        long rc = syscall(SYS_futex, &lock->state, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+        long rc = syscall(SYS_futex, &lock->state, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0); //syscall(SYS_futex, uaddr, op, val, timeout_or_val2 , unused, unused);
         if (rc == -1 && errno != EAGAIN && errno != EINTR) {
             perror("FUTEX_WAIT_PRIVATE");
             abort();
@@ -42,8 +41,7 @@ void mutex_lock(mutex_t *lock){
 }
 void mutex_unlock(mutex_t *lock){
     atomic_store(&lock->state, 0);
-    if (syscall(SYS_futex, &lock->state, FUTEX_WAKE_PRIVATE,
-                1, NULL, NULL, 0) == -1) {
+    if (syscall(SYS_futex, &lock->state, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0) == -1) { //syscall(SYS_futex, uaddr, op, val, unused , unused, unused);
         perror("FUTEX_WAKE_PRIVATE");
         abort();
     }

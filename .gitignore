@@ -39,3 +39,6 @@ test_mythread
 test_uthread
 proxy/proxy
 locks-demo
+san/
+COMPARISON.md
+РАЗБОР.md

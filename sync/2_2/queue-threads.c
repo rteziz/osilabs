@@ -105,7 +105,6 @@ int main(int argc, char **argv) {
 
     queue_init(&queue, capacity, mode);
 
-    // Замеряем всё время работы, включая дочитывание очереди.
     struct timespec start;
     struct timespec end;
     struct rusage before;

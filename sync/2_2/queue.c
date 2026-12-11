@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include "queue.h"
-
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -69,7 +68,7 @@ void queue_init(queue_t *queue, int capacity, int mode) {
 
 int queue_add(queue_t *queue, uint64_t value) {
     if (queue->mode == SEM) {
-        wait_semaphore(&queue->slots);
+        wait_semaphore(&queue->slots); //чтение
     }
 
     queue_lock(queue);
@@ -104,14 +103,14 @@ int queue_add(queue_t *queue, uint64_t value) {
     }
     queue_unlock(queue);
     if (queue->mode == SEM) {
-        post_semaphore(&queue->items);
+        post_semaphore(&queue->items); //запись
     }
     return 1;
 }
 
 int queue_get(queue_t *queue, uint64_t *value) {
     if (queue->mode == SEM) {
-        wait_semaphore(&queue->items);
+        wait_semaphore(&queue->items); //запись
     }
 
     queue_lock(queue);
@@ -141,7 +140,7 @@ int queue_get(queue_t *queue, uint64_t *value) {
     }
     queue_unlock(queue);
     if (queue->mode == SEM) {
-        post_semaphore(&queue->slots);
+        post_semaphore(&queue->slots); //чтение
     }
     return 1;
 }

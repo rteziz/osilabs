@@ -21,11 +21,9 @@ typedef struct Node {
     char value[STRING_CAPACITY];
     struct Node *next;
     size_t id;
-    union {
-        pthread_spinlock_t spin;
-        pthread_mutex_t mutex;
-        pthread_rwlock_t rwlock;
-    } sync;
+    pthread_spinlock_t spin;
+    pthread_mutex_t mutex;
+    pthread_rwlock_t rwlock;
 } Node;
 
 typedef struct {

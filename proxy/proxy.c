@@ -1,13 +1,11 @@
-#define _POSIX_C_SOURCE 200809L
+#define POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -21,10 +19,9 @@ typedef struct Block {
 } Block;
 
 typedef struct Entry {
-    char *key;
-    char *host;
-    char *port;
-    char *request;
+    char host[1024];
+    char port[6];
+    char request[HEADER_SIZE];
     Block *first, *last;
     int done, failed;
     pthread_mutex_t mutex;
@@ -70,6 +67,7 @@ static int connect_origin(const char *host, const char *port) {
     return fd;
 }
 
+/* Один загрузчик добавляет блоки и будит всех ожидающих клиентов. */
 static void *download(void *arg) {
     Entry *entry = arg;
     int failed = 0;
@@ -107,82 +105,83 @@ static void *download(void *arg) {
     return NULL;
 }
 
-static void free_entry(Entry *e) {
-    free(e->key); free(e->host); free(e->port); free(e->request);
-    free(e);
-}
-
+/* Под общим mutex ищем запись или запускаем единственную загрузку. */
 static Entry *get_entry(const char *request, const char *host, const char *port) {
     pthread_mutex_lock(&cache_mutex);
     for (Entry *e = cache; e; e = e->next) {
         pthread_mutex_lock(&e->mutex);
         int usable = !e->failed;
         pthread_mutex_unlock(&e->mutex);
-        if (usable && strcmp(e->key, request) == 0) {
+        if (usable && strcmp(e->request, request) == 0) {
             pthread_mutex_unlock(&cache_mutex);
             return e;
         }
     }
     Entry *e = calloc(1, sizeof(*e));
-    if (!e) goto error;
-    e->key = strdup(request);
-    e->request = strdup(request);
-    e->host = strdup(host);
-    e->port = strdup(port);
-    if (!e->key || !e->request || !e->host || !e->port) {
-        free_entry(e); goto error;
+    if (e == NULL) {
+        pthread_mutex_unlock(&cache_mutex);
+        return NULL;
     }
-    if (pthread_mutex_init(&e->mutex, NULL)) { free_entry(e); goto error; }
-    if (pthread_cond_init(&e->changed, NULL)) {
-        pthread_mutex_destroy(&e->mutex); free_entry(e); goto error;
+    strcpy(e->request, request);
+    strcpy(e->host, host);
+    strcpy(e->port, port);
+    if (pthread_mutex_init(&e->mutex, NULL) != 0) {
+        free(e);
+        pthread_mutex_unlock(&cache_mutex);
+        return NULL;
+    }
+    if (pthread_cond_init(&e->changed, NULL) != 0) {
+        pthread_mutex_destroy(&e->mutex);
+        free(e);
+        pthread_mutex_unlock(&cache_mutex);
+        return NULL;
     }
     pthread_t thread;
-    if (pthread_create(&thread, NULL, download, e)) {
+    if (pthread_create(&thread, NULL, download, e) != 0) {
         pthread_cond_destroy(&e->changed);
         pthread_mutex_destroy(&e->mutex);
-        free_entry(e); goto error;
+        free(e);
+        pthread_mutex_unlock(&cache_mutex);
+        return NULL;
     }
     pthread_detach(thread);
     e->next = cache;
     cache = e;
     pthread_mutex_unlock(&cache_mutex);
     return e;
-error:
-    pthread_mutex_unlock(&cache_mutex);
-    return NULL;
 }
 
-static void *serve_client(void *arg) {
-    int fd = *(int *)arg;
-    free(arg);
+/* Читаем запрос и готовим короткий HTTP/1.0 запрос для сервера. */
+static int read_request(int fd, char *request, char *host, char *port) {
     char input[HEADER_SIZE], method[16], url[8192], version[16];
     size_t used = 0;
     input[0] = '\0';
     while (!strstr(input, "\r\n\r\n")) {
         if (used == sizeof(input) - 1) {
-            reply_error(fd, "431 Request Header Fields Too Large"); goto out;
+            reply_error(fd, "431 Request Header Fields Too Large"); return -1;
         }
         ssize_t n = recv(fd, input + used, sizeof(input) - 1 - used, 0);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) goto out;
+        if (n <= 0) return -1;
         used += (size_t)n;
         input[used] = '\0';
     }
     if (sscanf(input, "%15s %8191s %15s", method, url, version) != 3) {
-        reply_error(fd, "400 Bad Request"); goto out;
+        reply_error(fd, "400 Bad Request"); return -1;
     }
-    if (strcmp(method, "GET")) {
-        reply_error(fd, "501 Not Implemented"); goto out;
+    if (strcmp(method, "GET") != 0) {
+        reply_error(fd, "501 Not Implemented"); return -1;
     }
-    if ((strcmp(version, "HTTP/1.0") && strcmp(version, "HTTP/1.1")) ||
-        strncmp(url, "http://", 7) || strpbrk(url, "\r\n#")) {
-        reply_error(fd, "400 Bad Request"); goto out;
+    if ((strcmp(version, "HTTP/1.0") != 0 && strcmp(version, "HTTP/1.1") != 0) ||
+        strncmp(url, "http://", 7) != 0 || strpbrk(url, "\r\n#")) {
+        reply_error(fd, "400 Bad Request"); return -1;
     }
-    char host[1024], port[6] = "80", authority[1100];
+    char authority[1100];
+    strcpy(port, "80");
     char *start = url + 7;
     size_t len = strcspn(start, "/?");
     if (!len || len >= sizeof(authority)) {
-        reply_error(fd, "400 Bad Request"); goto out;
+        reply_error(fd, "400 Bad Request"); return -1;
     }
     memcpy(authority, start, len); authority[len] = '\0';
     char *colon = strchr(authority, ':');
@@ -191,28 +190,37 @@ static void *serve_client(void *arg) {
         char *end;
         long number = strtol(colon, &end, 10);
         if (!*colon || *end || number < 1 || number > 65535) {
-            reply_error(fd, "400 Bad Request"); goto out;
+            reply_error(fd, "400 Bad Request"); return -1;
         }
-        snprintf(port, sizeof(port), "%ld", number);
+        snprintf(port, 6, "%ld", number);
     }
-    if (!*authority || strlen(authority) >= sizeof(host) ||
+    if (!*authority || strlen(authority) >= 1024 ||
         strpbrk(authority, "@[] \\")) {
-        reply_error(fd, "400 Bad Request"); goto out;
+        reply_error(fd, "400 Bad Request"); return -1;
     }
     strcpy(host, authority);
-    char request[HEADER_SIZE];
     const char *path = start + len;
-    snprintf(request, sizeof(request),
+    snprintf(request, HEADER_SIZE,
         "GET %s%s HTTP/1.0\r\nHost: %s:%s\r\nConnection: close\r\n\r\n",
         *path == '/' ? "" : "/", path, host, port);
-    Entry *entry = get_entry(request, host, port);
-    if (!entry) { reply_error(fd, "503 Service Unavailable"); goto out; }
+    return 0;
+}
+
+/* Каждый клиент независимо читает блоки из общей записи кэша. */
+static void send_cached(int fd, Entry *entry) {
     Block *previous = NULL;
     for (;;) {
         pthread_mutex_lock(&entry->mutex);
         Block *block;
-        while (!(block = previous ? previous->next : entry->first) && !entry->done)
+        for (;;) {
+            if (previous == NULL)
+                block = entry->first;
+            else
+                block = previous->next;
+            if (block != NULL || entry->done)
+                break;
             pthread_cond_wait(&entry->changed, &entry->mutex);
+        }
         int failed = entry->failed;
         pthread_mutex_unlock(&entry->mutex);
         if (!block) {
@@ -222,7 +230,20 @@ static void *serve_client(void *arg) {
         if (send_all(fd, block->data, block->size)) break;
         previous = block;
     }
-out:
+}
+
+static void *serve_client(void *arg) {
+    int fd = *(int *)arg;
+    free(arg);
+    char request[HEADER_SIZE], host[1024], port[6];
+
+    if (read_request(fd, request, host, port) == 0) {
+        Entry *entry = get_entry(request, host, port);
+        if (entry == NULL)
+            reply_error(fd, "503 Service Unavailable");
+        else
+            send_cached(fd, entry);
+    }
     close(fd);
     return NULL;
 }

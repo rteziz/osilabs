@@ -4,7 +4,6 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,17 +24,7 @@ enum {
     MAX_RUN_SECONDS = 86400,
     REPORT_INTERVAL_SECONDS = 1,
     DECIMAL_BASE = 10,
-    SWAP_CHOICE_COUNT = 2
 };
-
-enum {
-    XORSHIFT_LEFT_FIRST = 13,
-    XORSHIFT_RIGHT = 17,
-    XORSHIFT_LEFT_SECOND = 5
-};
-
-static const uint32_t RANDOM_SEED_BASE = 123456789u;
-static const uint32_t RANDOM_SEED_STEP = 987654321u;
 
 _Atomic unsigned long long iterations[READER_COUNT];
 _Atomic unsigned long long pairs[READER_COUNT];
@@ -47,7 +36,7 @@ static pthread_barrier_t start_barrier;
 
 typedef struct {
     unsigned id;
-    uint32_t random_state;
+    unsigned int seed;
 } ThreadArgument;
 
 static void on_signal(int sig) {
@@ -57,13 +46,6 @@ static void on_signal(int sig) {
 
 static int should_stop(void) {
     return atomic_load(&stop_requested);
-}
-
-static uint32_t random_next(uint32_t *state) {
-    *state ^= *state << XORSHIFT_LEFT_FIRST;
-    *state ^= *state >> XORSHIFT_RIGHT;
-    *state ^= *state << XORSHIFT_LEFT_SECOND;
-    return *state;
 }
 
 static void wait_for_start(void) {
@@ -152,7 +134,7 @@ static void *writer_thread(void *data) {
                 break;
             }
             node_lock(list, next, WRITE_ACCESS);
-            int should_swap = random_next(&argument->random_state) % SWAP_CHOICE_COUNT;
+            int should_swap = rand_r(&argument->seed) % 2;
             if (should_swap) {
                 swap_neighbors(previous, current, next);
                 atomic_fetch_add(&swaps[argument->id], 1);
@@ -236,7 +218,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < WRITER_COUNT; ++i) {
         unsigned thread_index = i + READER_COUNT;
         arguments[thread_index].id = i;
-        arguments[thread_index].random_state = RANDOM_SEED_BASE + thread_index * RANDOM_SEED_STEP;
+        arguments[thread_index].seed = i + 1;
         check(pthread_create(&threads[thread_index], NULL, writer_thread,
                              &arguments[thread_index]));
     }

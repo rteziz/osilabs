@@ -12,8 +12,7 @@ enum {
 };
 
 static size_t initial_string_length(size_t node_id) {
-    return ((node_id * LENGTH_MULTIPLIER) ^ (node_id / LENGTH_GROUP_SIZE))
-           % STRING_CAPACITY;
+    return ((node_id * LENGTH_MULTIPLIER) ^ (node_id / LENGTH_GROUP_SIZE)) % STRING_CAPACITY;
 }
 
 void check(int error) {
@@ -25,33 +24,33 @@ void check(int error) {
 
 static void init_lock(Storage *storage, Node *node) {
     if (storage->mode == SPIN) {
-        check(pthread_spin_init(&node->sync.spin, PTHREAD_PROCESS_PRIVATE));
+        check(pthread_spin_init(&node->spin, PTHREAD_PROCESS_PRIVATE));
     } else if (storage->mode == MUTEX) {
-        check(pthread_mutex_init(&node->sync.mutex, NULL));
+        check(pthread_mutex_init(&node->mutex, NULL));
     } else {
-        check(pthread_rwlock_init(&node->sync.rwlock, NULL));
+        check(pthread_rwlock_init(&node->rwlock, NULL));
     }
 }
 
 void node_lock(Storage *storage, Node *node, Access access) {
     if (storage->mode == SPIN) {
-        check(pthread_spin_lock(&node->sync.spin));
+        check(pthread_spin_lock(&node->spin));
     } else if (storage->mode == MUTEX) {
-        check(pthread_mutex_lock(&node->sync.mutex));
+        check(pthread_mutex_lock(&node->mutex));
     } else if (access == WRITE_ACCESS) {
-        check(pthread_rwlock_wrlock(&node->sync.rwlock));
+        check(pthread_rwlock_wrlock(&node->rwlock));
     } else {
-        check(pthread_rwlock_rdlock(&node->sync.rwlock));
+        check(pthread_rwlock_rdlock(&node->rwlock));
     }
 }
 
 void node_unlock(Storage *storage, Node *node) {
     if (storage->mode == SPIN) {
-        check(pthread_spin_unlock(&node->sync.spin));
+        check(pthread_spin_unlock(&node->spin));
     } else if (storage->mode == MUTEX) {
-        check(pthread_mutex_unlock(&node->sync.mutex));
+        check(pthread_mutex_unlock(&node->mutex));
     } else {
-        check(pthread_rwlock_unlock(&node->sync.rwlock));
+        check(pthread_rwlock_unlock(&node->rwlock));
     }
 }
 
@@ -108,11 +107,11 @@ void storage_verify(Storage *storage) {
 
 static void destroy_lock(Storage *storage, Node *node) {
     if (storage->mode == SPIN) {
-        check(pthread_spin_destroy(&node->sync.spin));
+        check(pthread_spin_destroy(&node->spin));
     } else if (storage->mode == MUTEX) {
-        check(pthread_mutex_destroy(&node->sync.mutex));
+        check(pthread_mutex_destroy(&node->mutex));
     } else {
-        check(pthread_rwlock_destroy(&node->sync.rwlock));
+        check(pthread_rwlock_destroy(&node->rwlock));
     }
 }
 

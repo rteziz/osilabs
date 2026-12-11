@@ -4,7 +4,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-/* Linux futex требует выровненное!!!!!!! 32-битное слово. */
+
 typedef struct { _Alignas(4) _Atomic uint32_t state; } spinlock_t;
 typedef struct { _Alignas(4) _Atomic uint32_t state; } mutex_t;
 
